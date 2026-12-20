@@ -1,17 +1,93 @@
-Запуск деплоя
-```
-sudo ./deploy.sh
+# Pizza Pi Drizza
+
+Одностраничный сайт для `pizzapidrizza.shop`. В `index.html` встроены стили, шрифт, изображения и JavaScript. Для просмотра на Mac достаточно открыть файл в браузере.
+
+```bash
+open index.html
 ```
 
-Тесты после деплоя
+## Обновление с Mac
+
+При первом запуске скачайте репозиторий. Для этого нужен SSH-доступ к GitHub.
+
+```bash
+git clone git@github.com:sergeylobaev/pizza-pi-drizza.git
+cd pizza-pi-drizza
 ```
+
+Если папка уже есть, перейдите в неё и получите последнюю версию.
+
+```bash
+cd pizza-pi-drizza
+git pull --ff-only origin main
+```
+
+Проверьте сервер из папки с `deploy.sh` и `index.html`. Локально запускать через sudo не нужно.
+
+```bash
+bash deploy.sh --check
+```
+
+Если проверка прошла успешно, запустите установку или обновление.
+
+```bash
+bash deploy.sh --deploy
+```
+
+Скрипт передаёт по SSH **локальный** `index.html`, включая несохранённые в Git правки на диске. Он сверяет SHA-256, устанавливает Nginx при необходимости, настраивает сертификат, заменяет HTML и конфигурацию сайта, затем проверяет ответ по HTTPS. При повторном запуске ручные изменения этих файлов на сервере будут перезаписаны.
+
+Без аргументов выполняется только проверка. Команда `git push` сама по себе сайт не обновляет.
+
+## Для какого сервера подходит скрипт
+
+Скрипт рассчитан на текущую установку Ubuntu 26.04 с 3X-UI и VLESS REALITY. Домен и IPv4 заданы в начале `deploy.sh`. Перед переносом на другой VPS проверьте оба значения.
+
+- С Mac нужен доступ по SSH как root. Ключ хоста должен быть известен SSH. При первом подключении сверьте отпечаток с данными в консоли провайдера.
+- DNS должен возвращать только IPv4 текущего VPS. Дополнительная запись AAAA или проксирование через CDN помешают проверке.
+- Xray занимает TCP/443. Nginx слушает только `127.0.0.1:9443`. Открывать 9443 наружу не нужно.
+- TCP/80 должен быть свободен и доступен из интернета для проверки домена Let's Encrypt. Постоянного HTTP-сервера на нём нет.
+- Нужны установленный `/root/.acme.sh/acme.sh`, его задание в cron, socat, curl с HTTP/2, Python 3 и OpenSSL. При первой установке скрипт остановится, если найдёт чужую конфигурацию Nginx или занятые пути.
+
+На самом VPS те же команды можно выполнять от root из каталога с обоими файлами. Скрипт не устанавливает 3X-UI и не меняет настройки Xray.
+
+## Как проверить сайт
+
+На Mac подключитесь к VPS.
+
+```bash
+ssh root@193.47.33.76
+```
+
+Следующие команды выполняются **на VPS**.
+
+```bash
 nginx -t
-systemctl status nginx
-systemctl status certbot.timer
-certbot certificates
+systemctl is-active nginx cron
+systemctl is-enabled nginx
+ss -lntp 'sport = :443 or sport = :9443'
+curl --noproxy '*' --connect-to pizzapidrizza.shop:443:127.0.0.1:9443 \
+  --http2 --tlsv1.3 -fsSI https://pizzapidrizza.shop/
 ```
 
-Тест HTTP2
+Ожидаемый ответ сайта — `HTTP/2 200`. Команда обращается прямо к Nginx и проверяет сертификат домена. Публичный HTTPS на 443 обслуживает Xray. Пока он направляет браузеры на другой адрес, сайт по публичному URL не откроется. Скрипт не переключает этот маршрут.
+
+## Сертификат и файлы
+
+| Что | Путь на сервере |
+|---|---|
+| Страница | `/var/www/pizzapidrizza.shop/index.html` |
+| Конфигурация Nginx | `/etc/nginx/conf.d/pizzapidrizza.shop.conf` |
+| Цепочка сертификатов | `/etc/ssl/pizzapidrizza.shop/fullchain.pem` |
+| Закрытый ключ | `/etc/ssl/pizzapidrizza.shop/key.pem` |
+| Маркер установки | `/var/lib/pizzapidrizza-deploy/owned` |
+
+Продлением занимается acme.sh через cron. После продления выполняется проверка конфигурации и перезагрузка настроек работающего Nginx. Для диагностики на VPS выполните команды ниже.
+
+```bash
+openssl x509 -in /etc/ssl/pizzapidrizza.shop/fullchain.pem -noout -subject -issuer -dates
+/root/.acme.sh/acme.sh --list
+crontab -l | grep acme.sh
+journalctl -u nginx -n 40 --no-pager
 ```
-curl -I --http2 https://pizzapidrizza.shop
-```
+
+Если порт 80 временно занят при продлении другого сертификата, дождитесь окончания проверки и повторите `--check`. Не добавляйте пароли, закрытые ключи, базу 3X-UI или файлы сертификатов в Git.
